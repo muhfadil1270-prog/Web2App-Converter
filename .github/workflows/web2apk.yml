@@ -1,3 +1,8 @@
+# Web to APK: membungkus web (HTML/CSS/JS) menjadi APK Android secara otomatis.
+# Cara pakai ada di README.md. File ini sudah berisi seluruh template Android,
+# jadi repo cukup berisi file ini + config.json + web (folder www/ atau web.zip).
+name: Web to APK
+
 on:
   push:
   workflow_dispatch:
@@ -16,8 +21,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-
-      - uses: android-actions/setup-android@v3
 
       - uses: actions/setup-node@v4
         with:
@@ -246,6 +249,231 @@ jobs:
                       public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                                        FileChooserParams params) {
                           if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
+                          filePathCallback = callback;
+                          try {
+                              fileLauncher.launch(params.createIntent());
+                          } catch (ActivityNotFoundException e) {
+                              filePathCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+
+                  webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
+                          openExternal(Uri.parse(url)));
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          if (webView.canGoBack()) {
+                              webView.goBack();
+                          } else {
+                              setEnabled(false);
+                              getOnBackPressedDispatcher().onBackPressed();
+                          }
+                      }
+                  });
+
+                  String startPage = getString(R.string.start_page);
+                  webView.loadUrl("https://" + HOST + "/assets/www/" + startPage);
+              }
+
+              private void openExternal(Uri uri) {
+                  try {
+                      startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                  } catch (ActivityNotFoundException ignored) {
+                      // tidak ada aplikasi yang bisa membuka tautan ini
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  webView.onPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  webView.onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (filePathCallback != null) {
+                      filePathCallback.onReceiveValue(null);
+                      filePathCallback = null;
+                  }
+                  webView.destroy();
+                  super.onDestroy();
+              }
+          }
+          __W2A_EOF__
+
+      - name: Buat template proyek Android (resource dan skrip)
+        run: |
+          mkdir -p "_android/app/src/main/res/values"
+          cat > '_android/app/src/main/res/values/styles.xml' << '__W2A_EOF__'
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
+                  <item name="android:windowBackground">@android:color/white</item>
+              </style>
+          </resources>
+          __W2A_EOF__
+          mkdir -p "_android/app/src/main/res/values"
+          cat > '_android/app/src/main/res/values/config_values.xml' << '__W2A_EOF__'
+          <resources>
+              <string name="app_name">Web App</string>
+              <string name="start_page">index.html</string>
+              <bool name="fullscreen">false</bool>
+          </resources>
+          __W2A_EOF__
+          mkdir -p "_android/app/src/main/res/drawable"
+          cat > '_android/app/src/main/res/drawable/app_icon.xml' << '__W2A_EOF__'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp"
+              android:height="96dp"
+              android:viewportWidth="96"
+              android:viewportHeight="96">
+              <path
+                  android:fillColor="#2563EB"
+                  android:pathData="M48,48m-48,0a48,48 0 1,1 96,0a48,48 0 1,1 -96,0" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M28,32h40v8H52v26h-8V40H28z" />
+          </vector>
+          __W2A_EOF__
+          mkdir -p "_android"
+          cat > '_android/apply_config.py' << '__W2A_EOF__'
+          #!/usr/bin/env python3
+          """Baca config.json + sumber web, lalu siapkan proyek Android (aset, nama, package, ikon)."""
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import zipfile
+          from xml.sax.saxutils import escape
+
+          PROJ = os.path.dirname(os.path.abspath(__file__))  # folder _android
+          REPO = os.getcwd()                                  # root repo
+
+          DEFAULTS = {
+              "app_name": "Web App",
+              "package_id": "com.example.webapp",
+              "version_name": "1.0",
+              "version_code": 1,
+              "web_dir": "www",
+              "start_page": "index.html",
+              "build_command": "",
+              "build_output": "dist",
+              "icon": "icon.png",
+              "orientation": "auto",
+              "fullscreen": False,
+              "allow_http": False,
+          }
+
+
+          def fail(msg):
+              print("ERROR: " + msg, file=sys.stderr)
+              sys.exit(1)
+
+
+          def xml_str(s):
+              s = escape(s).replace("'", "\\'").replace('"', '\\"')
+              if s[:1] in ("@", "?"):
+                  s = "\\" + s
+              return s
+
+
+          # ---------- config ----------
+          cfg = dict(DEFAULTS)
+          cfg_path = os.path.join(REPO, "config.json")
+          if os.path.isfile(cfg_path):
+              with open(cfg_path, encoding="utf-8-sig") as f:
+                  try:
+                      cfg.update(json.load(f))
+                  except json.JSONDecodeError as e:
+                      fail("config.json tidak valid: %s" % e)
+          else:
+              print("config.json tidak ada, memakai nilai bawaan.")
+
+          if not re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", str(cfg["package_id"])):
+              fail("package_id tidak valid (contoh: com.namaku.aplikasi, huruf kecil, minimal dua bagian)")
+          try:
+              version_code = int(cfg["version_code"])
+          except (TypeError, ValueError):
+              fail("version_code harus angka bulat")
+
+          orientation = {"auto": "unspecified", "portrait": "portrait", "landscape": "landscape"}.get(
+              str(cfg["orientation"]).lower()
+          )
+          if orientation is None:
+              fail("orientation harus auto, portrait, atau landscape")
+
+          start_page = str(cfg["start_page"]).lstrip("/")
+
+          # ---------- sumber web ----------
+          zip_path = os.path.join(REPO, "web.zip")
+          if os.path.isfile(zip_path):
+              tmp = os.path.join(REPO, "_web_unzipped")
+              shutil.rmtree(tmp, ignore_errors=True)
+              with zipfile.ZipFile(zip_path) as z:
+                  z.extractall(tmp)
+              entries = [e for e in os.listdir(tmp) if e not in ("__MACOSX", ".DS_Store")]
+              src_root = tmp
+              if len(entries) == 1 and os.path.isdir(os.path.join(tmp, entries[0])):
+                  src_root = os.path.join(tmp, entries[0])  # zip berisi satu folder pembungkus
+              print("Memakai web.zip")
+          else:
+              src_root = os.path.join(REPO, str(cfg["web_dir"]))
+              if not os.path.isdir(src_root):
+                  fail("Folder '%s' tidak ditemukan dan web.zip juga tidak ada. "
+                       "Unggah web.zip atau buat folder %s/ berisi index.html." % (cfg["web_dir"], cfg["web_dir"]))
+
+          web_src = src_root
+          if str(cfg["build_command"]).strip():
+              if os.path.isfile(os.path.join(src_root, "package.json")):
+                  install = "npm ci" if os.path.isfile(os.path.join(src_root, "package-lock.json")) else "npm install"
+                  print("$ " + install)
+                  subprocess.run(install, shell=True, cwd=src_root, check=True)
+              print("$ " + cfg["build_command"])
+              subprocess.run(cfg["build_command"], shell=True, cwd=src_root, check=True)
+              web_src = os.path.join(src_root, str(cfg["build_output"]))
+              if not os.path.isdir(web_src):
+                  fail("Folder hasil build '%s' tidak ada setelah build_command dijalankan." % cfg["build_output"])
+
+          if os.path.realpath(web_src) == os.path.realpath(REPO):
+              fail("Sumber web tidak boleh sama dengan root repo. Taruh file web di folder www/ atau pakai web.zip.")
+
+          if not os.path.isfile(os.path.join(web_src, start_page)):
+              top = ", ".join(sorted(os.listdir(web_src))[:20]) or "(kosong)"
+              fail("start_page '%s' tidak ditemukan. Isi folder web: %s" % (start_page, top))
+
+          dest = os.path.join(PROJ, "app", "src", "main", "assets", "www")
+          shutil.rmtree(dest, ignore_errors=True)
+          shutil.copytree(web_src, dest, ignore=shutil.ignore_patterns("node_modules", ".git"))
+          print("Aset web disalin ke", dest)
+
+          # ---------- ikon ----------
+          res = os.path.join(PROJ, "app", "src", "main", "res")
+          icon_name = str(cfg["icon"])
+          for base in (REPO, src_root):
+              icon_file = os.path.join(base, icon_name)
+              if icon_name and os.path.isfile(icon_file):
+                  if not icon_file.lower().endswith(".png"):
+                      fail("Ikon harus berformat PNG.")
+                  os.remove(os.path.join(res, "drawable", "app_icon.xml"))
+                  os.makedirs(os.path.join(res, "drawable-nodpi"), exist_ok=True)
+                  shutil.copy(icon_file, os.path.join(res, "drawable-nodpi", "app_icon.png"))
+                  print("Ikon kustom dipakai:", icon_file)
+                  break
+
+          # ---------- tulis konfigurasi --                    if (filePathCallback != null) {
                               filePathCallback.onReceiveValue(null);
                           }
                           filePathCallback = callback;
