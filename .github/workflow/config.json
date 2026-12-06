@@ -1,0 +1,14 @@
+{
+  "app_name": "FLUCTA 3D STUDIO",
+  "package_id": "com.flucta.studio3d",
+  "version_name": "1.0",
+  "version_code": 1,
+  "install_command": "npm install --legacy-peer-deps",
+  "build_command": "npm run build -- --base=./",
+  "build_output": "dist",
+  "start_page": "index.html",
+  "icon": "icon.png",
+  "orientation": "auto",
+  "fullscreen": false,
+  "allow_http": false
+}
